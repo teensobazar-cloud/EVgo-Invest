@@ -1,0 +1,96 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+    
+    function isAdmin() {
+      return isAuthenticated() && 
+        (request.auth.token.email == "teensobazar@gmail.com" ||
+         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'));
+    }
+
+    function isValidUser(data) {
+      let requiredFields = ['uid', 'email', 'balance', 'role', 'createdAt', 'displayName', 'totalInvested', 'totalWithdrawn'];
+      let optionalFields = ['referrerId'];
+      let allFields = requiredFields.concat(optionalFields);
+      return data.keys().hasAll(requiredFields) &&
+             data.keys().hasOnly(allFields) &&
+             data.uid is string &&
+             data.email is string &&
+             data.balance is number &&
+             data.totalInvested is number &&
+             data.totalWithdrawn is number &&
+             data.role in ['user', 'admin'];
+    }
+
+    function isValidInvestment(data) {
+      let requiredFields = ['userId', 'planId', 'planName', 'amount', 'dailyProfit', 'durationDays', 'startDate', 'endDate', 'status', 'lastProfitClaim'];
+      return data.keys().hasAll(requiredFields) &&
+             data.userId is string &&
+             data.amount is number &&
+             data.dailyProfit is number &&
+             data.durationDays is number &&
+             data.status in ['active', 'completed'];
+    }
+
+    function isValidDeposit(data) {
+      return data.keys().hasAll(['userId', 'amount', 'transactionId', 'status', 'createdAt', 'userEmail']) &&
+             data.userId is string &&
+             data.amount is number && data.amount > 0 &&
+             data.transactionId is string && data.transactionId.size() > 0;
+    }
+
+    function isValidWithdrawal(data) {
+      return data.keys().hasAll(['userId', 'amount', 'easyPaisaNumber', 'status', 'createdAt', 'userEmail', 'easyPaisaName']) &&
+             data.userId is string &&
+             data.amount is number && data.amount >= 3000 &&
+             data.easyPaisaNumber is string && data.easyPaisaNumber.size() >= 11;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isAuthenticated() && (isOwner(userId) || isAdmin() || resource.data.referrerId == request.auth.uid);
+      allow create: if isAuthenticated() && isOwner(userId) && isValidUser(request.resource.data) && 
+                    (request.resource.data.role == 'user' || (request.resource.data.role == 'admin' && request.auth.token.email == "teensobazar@gmail.com"));
+      allow update: if isAdmin() || (isOwner(userId) && 
+                    request.resource.data.role == resource.data.role && 
+                    request.resource.data.email == resource.data.email &&
+                    request.resource.data.uid == resource.data.uid);
+      allow delete: if isAdmin();
+    }
+
+    match /investments/{investmentId} {
+      allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid && isValidInvestment(request.resource.data);
+      allow update: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid && request.resource.data.userId == resource.data.userId);
+      allow delete: if isAdmin();
+    }
+
+    match /deposits/{depositId} {
+      allow read: if isAuthenticated(); 
+      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid && isValidDeposit(request.resource.data);
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /withdrawals/{withdrawalId} {
+      allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid && isValidWithdrawal(request.resource.data);
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+  }
+}
